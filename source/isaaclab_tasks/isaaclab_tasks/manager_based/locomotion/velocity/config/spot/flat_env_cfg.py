@@ -5,6 +5,7 @@
 
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
+from isaaclab.assets import RigidObjectCfg
 from isaaclab.envs import ViewerCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
@@ -43,6 +44,53 @@ COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
         ),
     },
 )
+
+SPOT_SHIP_DECK_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=9,
+    num_cols=20,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    curriculum=True,
+    use_cache=False,
+    sub_terrains={
+        "flat": terrain_gen.MeshPlaneTerrainCfg(proportion=0.1),
+        "pyramid_stairs": terrain_gen.MeshPyramidStairsTerrainCfg(
+            proportion=0.1,
+            step_height_range=(0.03, 0.14),
+            step_width=0.35,
+            platform_width=3.0,
+            border_width=1.0,
+            holes=False,
+        ),
+        "pyramid_stairs_inv": terrain_gen.MeshInvertedPyramidStairsTerrainCfg(
+            proportion=0.1,
+            step_height_range=(0.03, 0.14),
+            step_width=0.35,
+            platform_width=3.0,
+            border_width=1.0,
+            holes=False,
+        ),
+        "boxes": terrain_gen.MeshRandomGridTerrainCfg(
+            proportion=0.15, grid_width=0.45, grid_height_range=(0.025, 0.12), platform_width=2.0
+        ),
+        "random_rough": terrain_gen.HfRandomUniformTerrainCfg(
+            proportion=0.15, noise_range=(0.02, 0.07), noise_step=0.02, border_width=0.25
+        ),
+        "hf_pyramid_slope": terrain_gen.HfPyramidSlopedTerrainCfg(
+            proportion=0.1, slope_range=(0.0, 0.3), platform_width=2.0, border_width=0.25
+        ),
+        "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
+            proportion=0.1, slope_range=(0.0, 0.3), platform_width=2.0, border_width=0.25
+        ),
+        "ship_deck": terrain_gen.MeshEmptyTerrainCfg(proportion=0.2, floor_height=-10.0),
+    },
+)
+
+SHIP_DECK_PROPORTION = SPOT_SHIP_DECK_TERRAINS_CFG.sub_terrains["ship_deck"].proportion
 
 
 @configclass
@@ -179,6 +227,46 @@ class SpotEventCfg:
         params={
             "asset_cfg": SceneEntityCfg("robot"),
             "velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)},
+        },
+    )
+
+
+@configclass
+class SpotShipDeckEventCfg(SpotEventCfg):
+    """Configuration for Spot randomization with moving ship deck cells."""
+
+    reset_ship_deck = EventTerm(
+        func=mdp.animate_ship_deck,
+        mode="reset",
+        params={
+            "asset_cfg": SceneEntityCfg("ship_deck"),
+            "ship_terrain_type_ids": (),
+            "inactive_z": -100.0,
+            "roll_amplitude": 0.12,
+            "pitch_amplitude": 0.10,
+            "yaw_amplitude": 0.08,
+            "roll_frequency": 0.35,
+            "pitch_frequency": 0.27,
+            "yaw_frequency": 0.18,
+            "phase_offset": 0.23,
+        },
+    )
+
+    animate_ship_deck = EventTerm(
+        func=mdp.animate_ship_deck,
+        mode="interval",
+        interval_range_s=(0.0, 0.0),
+        params={
+            "asset_cfg": SceneEntityCfg("ship_deck"),
+            "ship_terrain_type_ids": (),
+            "inactive_z": -100.0,
+            "roll_amplitude": 0.12,
+            "pitch_amplitude": 0.10,
+            "yaw_amplitude": 0.08,
+            "roll_frequency": 0.35,
+            "pitch_frequency": 0.27,
+            "yaw_frequency": 0.18,
+            "phase_offset": 0.23,
         },
     )
 
@@ -354,6 +442,68 @@ class SpotFlatEnvCfg(LocomotionVelocityRoughEnvCfg):
 
         # no height scan
         self.scene.height_scanner = None
+
+
+@configclass
+class SpotShipDeckEnvCfg(SpotFlatEnvCfg):
+    """Configuration for Spot on mixed rough terrain and moving ship decks."""
+
+    events: SpotShipDeckEventCfg = SpotShipDeckEventCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.scene.ship_deck = RigidObjectCfg(
+            prim_path="{ENV_REGEX_NS}/ShipDeck",
+            spawn=sim_utils.CuboidCfg(
+                size=(6.0, 6.0, 0.08),
+                visual_material=sim_utils.PreviewSurfaceCfg(
+                    diffuse_color=(0.08, 0.12, 0.16),
+                    roughness=0.65,
+                    metallic=0.0,
+                ),
+                physics_material=sim_utils.RigidBodyMaterialCfg(
+                    friction_combine_mode="multiply",
+                    restitution_combine_mode="multiply",
+                    static_friction=1.0,
+                    dynamic_friction=0.8,
+                ),
+                rigid_props=sim_utils.RigidBodyPropertiesCfg(
+                    kinematic_enabled=True,
+                    disable_gravity=True,
+                ),
+                collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
+            ),
+            init_state=RigidObjectCfg.InitialStateCfg(pos=(0.0, 0.0, -0.04)),
+        )
+        self.scene.terrain.terrain_generator = SPOT_SHIP_DECK_TERRAINS_CFG.copy()
+        self.scene.terrain.max_init_terrain_level = self.scene.terrain.terrain_generator.num_rows - 1
+        self._configure_ship_deck_type_ids()
+
+    def _configure_ship_deck_type_ids(self):
+        num_cols = self.scene.terrain.terrain_generator.num_cols
+        ship_start = max(0, min(num_cols - 1, int(round(num_cols * (1.0 - SHIP_DECK_PROPORTION)))))
+        ship_terrain_type_ids = tuple(range(ship_start, num_cols))
+        self.events.reset_ship_deck.params["ship_terrain_type_ids"] = ship_terrain_type_ids
+        self.events.animate_ship_deck.params["ship_terrain_type_ids"] = ship_terrain_type_ids
+
+
+class SpotShipDeckEnvCfg_PLAY(SpotShipDeckEnvCfg):
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        self.scene.num_envs = 50
+        self.scene.env_spacing = 2.5
+        self.scene.terrain.max_init_terrain_level = None
+
+        if self.scene.terrain.terrain_generator is not None:
+            self.scene.terrain.terrain_generator.num_rows = 5
+            self.scene.terrain.terrain_generator.num_cols = 5
+            self.scene.terrain.terrain_generator.curriculum = True
+            self._configure_ship_deck_type_ids()
+
+        self.observations.policy.enable_corruption = False
+        self.events.push_robot = None
 
 
 class SpotFlatEnvCfg_PLAY(SpotFlatEnvCfg):

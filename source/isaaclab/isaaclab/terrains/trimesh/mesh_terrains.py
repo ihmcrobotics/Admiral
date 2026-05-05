@@ -48,6 +48,28 @@ def flat_terrain(
     return [plane_mesh], np.array(origin)
 
 
+def empty_terrain(
+    difficulty: float, cfg: mesh_terrains_cfg.MeshEmptyTerrainCfg
+) -> tuple[list[trimesh.Trimesh], np.ndarray]:
+    """Generate an effectively empty terrain tile.
+
+    Isaac Lab terrain generation expects every sub-terrain to produce a mesh. This terrain keeps a flat mesh far
+    below the robot so the tile remains valid while leaving the playable volume empty for a dynamic object such as a
+    kinematic ship deck.
+
+    Args:
+        difficulty: The difficulty of the terrain. This is ignored for this terrain.
+        cfg: The configuration for the terrain.
+
+    Returns:
+        A tuple containing the tri-mesh of the terrain and the origin of the terrain (in m).
+    """
+    del difficulty
+    hidden_floor = make_plane(cfg.size, cfg.floor_height, center_zero=False)
+    origin = (cfg.size[0] / 2.0, cfg.size[1] / 2.0, 0.0)
+    return [hidden_floor], np.array(origin)
+
+
 def pyramid_stairs_terrain(
     difficulty: float, cfg: mesh_terrains_cfg.MeshPyramidStairsTerrainCfg
 ) -> tuple[list[trimesh.Trimesh], np.ndarray]:
