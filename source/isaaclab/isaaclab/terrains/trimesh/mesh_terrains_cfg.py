@@ -26,6 +26,16 @@ class MeshPlaneTerrainCfg(SubTerrainBaseCfg):
 
 
 @configclass
+class MeshEmptyTerrainCfg(SubTerrainBaseCfg):
+    """Configuration for an effectively empty mesh terrain."""
+
+    function = mesh_terrains.empty_terrain
+
+    floor_height: float = -10.0
+    """Height of the hidden floor mesh used to keep the terrain tile valid."""
+
+
+@configclass
 class MeshPyramidStairsTerrainCfg(SubTerrainBaseCfg):
     """Configuration for a pyramid stair mesh terrain."""
 

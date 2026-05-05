@@ -47,6 +47,7 @@ detailed tutorials and step-by-step guides. Follow these links to learn more abo
 - [Reinforcement learning](https://isaac-sim.github.io/IsaacLab/main/source/overview/reinforcement-learning/rl_existing_scripts.html)
 - [Tutorials](https://isaac-sim.github.io/IsaacLab/main/source/tutorials/index.html)
 - [Available environments](https://isaac-sim.github.io/IsaacLab/main/source/overview/environments.html)
+- [Velocity environment configuration notes](source/isaaclab_tasks/isaaclab_tasks/manager_based/locomotion/velocity/readme.md)
 
 
 ## Isaac Sim Version Dependency
