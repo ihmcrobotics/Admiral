@@ -45,3 +45,11 @@ class SpotShipDeckPPORunnerCfg(SpotFlatPPORunnerCfg):
         super().__post_init__()
 
         self.experiment_name = "spot_ship_deck"
+
+
+@configclass
+class SpotPillarsPPORunnerCfg(SpotFlatPPORunnerCfg):
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.experiment_name = "spot_pillars"

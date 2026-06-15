@@ -17,7 +17,8 @@ import torch
 
 from isaaclab.assets import Articulation, RigidObject
 from isaaclab.managers import ManagerTermBase, SceneEntityCfg
-from isaaclab.sensors import ContactSensor
+from isaaclab.sensors import ContactSensor, RayCaster
+from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnv
@@ -82,6 +83,49 @@ def base_linear_velocity_reward(
     vel_cmd_magnitude = torch.linalg.norm(target, dim=1)
     velocity_scaling_multiple = torch.clamp(1.0 + ramp_rate * (vel_cmd_magnitude - ramp_at_vel), min=1.0)
     return torch.exp(-lin_vel_error / std) * velocity_scaling_multiple
+
+
+def commanded_obstacle_avoidance_penalty(
+    env: ManagerBasedRLEnv,
+    asset_cfg: SceneEntityCfg,
+    sensor_cfg: SceneEntityCfg,
+    command_name: str,
+    obstacle_height_threshold: float,
+    distance_threshold: float,
+    direction_cosine_threshold: float,
+    height_scan_offset: float,
+    min_command_speed: float,
+) -> torch.Tensor:
+    """Penalize moving toward tall terrain in the commanded velocity direction."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    sensor: RayCaster = env.scene.sensors[sensor_cfg.name]
+
+    command = env.command_manager.get_command(command_name)[:, :2]
+    command_speed = torch.linalg.norm(command, dim=1)
+    command_dir = command / command_speed.clamp(min=1.0e-6).unsqueeze(-1)
+
+    ray_vectors_w = sensor.data.ray_hits_w - asset.data.root_pos_w.unsqueeze(1)
+    ray_vectors_b = quat_apply_inverse(
+        yaw_quat(asset.data.root_quat_w).unsqueeze(1).expand(-1, ray_vectors_w.shape[1], -1).reshape(-1, 4),
+        ray_vectors_w.reshape(-1, 3),
+    ).reshape(ray_vectors_w.shape)
+    ray_xy_b = ray_vectors_b[..., :2]
+    ray_distance = torch.linalg.norm(ray_xy_b, dim=-1).clamp(min=1.0e-6)
+    ray_dir_b = ray_xy_b / ray_distance.unsqueeze(-1)
+
+    ray_alignment = torch.sum(ray_dir_b * command_dir.unsqueeze(1), dim=-1)
+    height_scan = sensor.data.pos_w[:, 2].unsqueeze(1) - sensor.data.ray_hits_w[..., 2] - height_scan_offset
+    tall_obstacle = height_scan < obstacle_height_threshold
+    in_command_corridor = ray_alignment > direction_cosine_threshold
+    near_obstacle = ray_distance < distance_threshold
+
+    proximity = torch.clamp((distance_threshold - ray_distance) / distance_threshold, min=0.0, max=1.0)
+    obstacle_score = torch.where(tall_obstacle & in_command_corridor & near_obstacle, proximity * ray_alignment, 0.0)
+    obstacle_score = torch.max(obstacle_score, dim=1).values
+
+    speed_into_command = torch.sum(asset.data.root_lin_vel_b[:, :2] * command_dir, dim=1).clamp(min=0.0)
+    active_command = command_speed > min_command_speed
+    return torch.where(active_command, obstacle_score * (1.0 + speed_into_command), 0.0)
 
 
 class GaitReward(ManagerTermBase):
@@ -232,6 +276,13 @@ def base_orientation_penalty(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg) 
     # extract the used quantities (to enable type-hinting)
     asset: RigidObject = env.scene[asset_cfg.name]
     return torch.linalg.norm((asset.data.projected_gravity_b[:, :2]), dim=1)
+
+
+def base_lateral_position_penalty(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg, deadband: float) -> torch.Tensor:
+    """Penalize lateral drift from the terrain tile centerline."""
+    asset: RigidObject = env.scene[asset_cfg.name]
+    lateral_error = torch.abs(asset.data.root_pos_w[:, 1] - env.scene.env_origins[:, 1])
+    return torch.square(torch.clamp(lateral_error - deadband, min=0.0))
 
 
 def foot_slip_penalty(

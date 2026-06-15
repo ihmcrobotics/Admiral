@@ -32,6 +32,30 @@ parser.add_argument(
 )
 parser.add_argument("--export_io_descriptors", action="store_true", default=False, help="Export IO descriptors.")
 parser.add_argument(
+    "--height_scan_debug_vis",
+    action="store_true",
+    default=False,
+    help="Enable debug visualization for height scan ray-caster observations, if the task has a height scanner.",
+)
+parser.add_argument(
+    "--teacher_experiment_name",
+    type=str,
+    default=None,
+    help="Experiment folder to load the teacher checkpoint from when starting distillation.",
+)
+parser.add_argument(
+    "--teacher_run",
+    type=str,
+    default=None,
+    help="Run folder to load the teacher checkpoint from when starting distillation.",
+)
+parser.add_argument(
+    "--teacher_checkpoint",
+    type=str,
+    default=None,
+    help="Teacher checkpoint file to load when starting distillation.",
+)
+parser.add_argument(
     "--ray-proc-id", "-rid", type=int, default=None, help="Automatically configured by Ray integration, otherwise None."
 )
 # append RSL-RL cli arguments
@@ -161,6 +185,8 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # set the IO descriptors export flag if requested
     if isinstance(env_cfg, ManagerBasedRLEnvCfg):
         env_cfg.export_io_descriptors = args_cli.export_io_descriptors
+        if args_cli.height_scan_debug_vis and getattr(env_cfg.scene, "height_scanner", None) is not None:
+            env_cfg.scene.height_scanner.debug_vis = True
     else:
         logger.warning(
             "IO descriptors are only supported for manager based RL environments. No IO descriptors will be exported."
@@ -176,9 +202,24 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
 
-    # save resume path before creating a new log_dir
-    if agent_cfg.resume or agent_cfg.algorithm.class_name == "Distillation":
+    # save checkpoint path before creating a new log_dir
+    if agent_cfg.resume:
+        if (
+            args_cli.teacher_experiment_name is not None
+            or args_cli.teacher_run is not None
+            or args_cli.teacher_checkpoint is not None
+        ):
+            logger.warning("Ignoring --teacher_* arguments because --resume loads the existing run checkpoint.")
         resume_path = get_checkpoint_path(log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint)
+    elif agent_cfg.algorithm.class_name == "Distillation":
+        teacher_experiment_name = args_cli.teacher_experiment_name or agent_cfg.experiment_name
+        teacher_log_root_path = os.path.abspath(os.path.join("logs", "rsl_rl", teacher_experiment_name))
+        teacher_run = args_cli.teacher_run if args_cli.teacher_run is not None else agent_cfg.load_run
+        teacher_checkpoint = (
+            args_cli.teacher_checkpoint if args_cli.teacher_checkpoint is not None else agent_cfg.load_checkpoint
+        )
+        print(f"[INFO] Loading distillation teacher from directory: {teacher_log_root_path}")
+        resume_path = get_checkpoint_path(teacher_log_root_path, teacher_run, teacher_checkpoint)
 
     # wrap for video recording
     if args_cli.video:

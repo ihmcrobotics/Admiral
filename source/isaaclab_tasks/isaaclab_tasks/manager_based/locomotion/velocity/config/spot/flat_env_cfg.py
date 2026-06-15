@@ -3,6 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+import numpy as np
+import trimesh
+
 import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
 from isaaclab.assets import RigidObjectCfg
@@ -12,7 +15,9 @@ from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg, SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
+from isaaclab.sensors import patterns
 from isaaclab.terrains import TerrainImporterCfg
+from isaaclab.terrains.sub_terrain_cfg import SubTerrainBaseCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.assets import ISAACLAB_NUCLEUS_DIR
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
@@ -30,7 +35,7 @@ from isaaclab_assets.robots.spot import SPOT_CFG  # isort: skip
 COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
     border_width=20.0,
-    num_rows=9,
+    num_rows=10,
     num_cols=21,
     horizontal_scale=0.1,
     vertical_scale=0.005,
@@ -45,10 +50,119 @@ COBBLESTONE_ROAD_CFG = terrain_gen.TerrainGeneratorCfg(
     },
 )
 
+PILLAR_WIDTH_RANGE = (0.8, 1.0)
+PILLAR_HEIGHT = 3.0
+TRIP_HAZARD_HEIGHT_RANGE = (0.04, 0.12)
+
+
+def pillars_terrain(difficulty: float, cfg: "MeshPillarsTerrainCfg") -> tuple[list[trimesh.Trimesh], np.ndarray]:
+    """Generate a flat terrain tile with pillars outlining a plus-shaped hallway."""
+    meshes_list = []
+    terrain_height = 1.0
+    terrain_center = (0.5 * cfg.size[0], 0.5 * cfg.size[1])
+
+    ground_dim = (cfg.size[0], cfg.size[1], terrain_height)
+    ground_pos = (terrain_center[0], terrain_center[1], -0.5 * terrain_height)
+    ground = trimesh.creation.box(ground_dim, trimesh.transformations.translation_matrix(ground_pos))
+    meshes_list.append(ground)
+
+    pillar_width = cfg.pillar_width_range[0] + difficulty * (
+        cfg.pillar_width_range[1] - cfg.pillar_width_range[0]
+    )
+    pillar_size = (pillar_width, pillar_width, cfg.pillar_height)
+    gap = cfg.gap_range[0] + difficulty * (cfg.gap_range[1] - cfg.gap_range[0])
+    first_pillar_center = 0.5 * (gap + pillar_width)
+
+    def pillar_offsets(tile_size: float) -> np.ndarray:
+        """Place overlapping pillars from the corridor edge through the shared tile boundary."""
+        outer_center = 0.5 * tile_size - 0.5 * pillar_width
+        positive_offsets = np.arange(first_pillar_center, outer_center, cfg.pillar_spacing)
+        if len(positive_offsets) > 0 and outer_center - positive_offsets[-1] < 0.5 * cfg.pillar_spacing:
+            positive_offsets[-1] = outer_center
+        else:
+            positive_offsets = np.append(positive_offsets, outer_center)
+        return np.concatenate((-positive_offsets[::-1], positive_offsets))
+
+    x_offsets = pillar_offsets(cfg.size[0])
+    y_offsets = pillar_offsets(cfg.size[1])
+    for x_offset in x_offsets:
+        for y_offset in y_offsets:
+            # Dense, overlapping pillars fill each corner while their inner faces define the corridor width.
+            pillar_pos = (
+                terrain_center[0] + x_offset,
+                terrain_center[1] + y_offset,
+                0.5 * pillar_size[2],
+            )
+            meshes_list.append(
+                trimesh.creation.box(pillar_size, trimesh.transformations.translation_matrix(pillar_pos))
+            )
+
+    if cfg.trip_hazard:
+        for block_index, block_x in enumerate(cfg.trip_hazard_x_positions):
+            height_range = cfg.trip_hazard_height_ranges[block_index % len(cfg.trip_hazard_height_ranges)]
+            block_height = height_range[0] + difficulty * (height_range[1] - height_range[0])
+            block_size = (cfg.trip_hazard_bridge_thickness, gap, block_height)
+            block_pos = (terrain_center[0] + block_x, terrain_center[1], 0.5 * block_height)
+            meshes_list.append(trimesh.creation.box(block_size, trimesh.transformations.translation_matrix(block_pos)))
+        for block_index, block_y in enumerate(cfg.trip_hazard_y_positions):
+            height_range = cfg.trip_hazard_height_ranges[block_index % len(cfg.trip_hazard_height_ranges)]
+            block_height = height_range[0] + difficulty * (height_range[1] - height_range[0])
+            block_size = (gap, cfg.trip_hazard_bridge_thickness, block_height)
+            block_pos = (terrain_center[0], terrain_center[1] + block_y, 0.5 * block_height)
+            meshes_list.append(trimesh.creation.box(block_size, trimesh.transformations.translation_matrix(block_pos)))
+
+    origin = np.array([terrain_center[0], terrain_center[1], 0.0])
+    return meshes_list, origin
+
+
+@configclass
+class MeshPillarsTerrainCfg(SubTerrainBaseCfg):
+    """Configuration for pillars outlining a narrowing plus-shaped hallway."""
+
+    function = pillars_terrain
+
+    pillar_width_range: tuple[float, float] = PILLAR_WIDTH_RANGE
+    pillar_height: float = PILLAR_HEIGHT
+    pillar_spacing: float = 0.65
+    gap_range: tuple[float, float] = (2.4, 0.9)
+    trip_hazard: bool = False
+    trip_hazard_bridge_thickness: float = 0.22
+    trip_hazard_x_positions: tuple[float, ...] = (-1.0, 1.25)
+    trip_hazard_y_positions: tuple[float, ...] = (-1.0, 1.25)
+    trip_hazard_height_ranges: tuple[tuple[float, float], ...] = (
+        TRIP_HAZARD_HEIGHT_RANGE,
+        TRIP_HAZARD_HEIGHT_RANGE,
+    )
+
+
+@configclass
+class MeshPillarsTripTerrainCfg(MeshPillarsTerrainCfg):
+    """Configuration for a plus-shaped pillar hallway with low thresholds on both branches."""
+
+    trip_hazard: bool = True
+
+
+SPOT_PILLARS_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
+    size=(8.0, 8.0),
+    border_width=20.0,
+    num_rows=10,
+    num_cols=8,
+    horizontal_scale=0.1,
+    vertical_scale=0.005,
+    slope_threshold=0.75,
+    difficulty_range=(0.0, 1.0),
+    curriculum=True,
+    use_cache=False,
+    sub_terrains={
+        "pillars": MeshPillarsTerrainCfg(proportion=0.5),
+        "pillars_trip": MeshPillarsTripTerrainCfg(proportion=0.5),
+    },
+)
+
 SPOT_SHIP_DECK_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
     size=(8.0, 8.0),
     border_width=20.0,
-    num_rows=9,
+    num_rows=10,
     num_cols=20,
     horizontal_scale=0.1,
     vertical_scale=0.005,
@@ -86,7 +200,9 @@ SPOT_SHIP_DECK_TERRAINS_CFG = terrain_gen.TerrainGeneratorCfg(
         "hf_pyramid_slope_inv": terrain_gen.HfInvertedPyramidSlopedTerrainCfg(
             proportion=0.1, slope_range=(0.0, 0.3), platform_width=2.0, border_width=0.25
         ),
-        "ship_deck": terrain_gen.MeshEmptyTerrainCfg(proportion=0.2, floor_height=-10.0),
+        "pillars": MeshPillarsTerrainCfg(proportion=0.1),
+        "pillars_trip": MeshPillarsTripTerrainCfg(proportion=0.1),
+        "ship_deck": terrain_gen.MeshEmptyTerrainCfg(proportion=0.1, floor_height=-10.0),
     },
 )
 
@@ -145,6 +261,12 @@ class SpotObservationsCfg:
             func=mdp.joint_vel_rel, params={"asset_cfg": SceneEntityCfg("robot")}, noise=Unoise(n_min=-0.5, n_max=0.5)
         )
         actions = ObsTerm(func=mdp.last_action)
+        height_scan = ObsTerm(
+            func=mdp.height_scan,
+            params={"sensor_cfg": SceneEntityCfg("height_scanner")},
+            noise=Unoise(n_min=-0.1, n_max=0.1),
+            clip=(-1.0, 1.0),
+        )
 
         def __post_init__(self):
             self.enable_corruption = False
@@ -366,6 +488,77 @@ class SpotRewardsCfg:
 
 
 @configclass
+class SpotObstacleAwareRewardsCfg(SpotRewardsCfg):
+    """Reward terms for tasks with obstacles that should not be contacted."""
+
+    air_time = RewardTermCfg(
+        func=spot_mdp.air_time_reward,
+        weight=2.0,
+        params={
+            "mode_time": 0.25,
+            "velocity_threshold": 0.5,
+            "asset_cfg": SceneEntityCfg("robot"),
+            "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*_foot"),
+        },
+    )
+    base_motion = RewardTermCfg(
+        func=spot_mdp.base_motion_penalty, weight=-4.0, params={"asset_cfg": SceneEntityCfg("robot")}
+    )
+    foot_clearance = RewardTermCfg(
+        func=spot_mdp.foot_clearance_reward,
+        weight=0.2,
+        params={
+            "std": 0.05,
+            "tanh_mult": 2.0,
+            "target_height": 0.08,
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*_foot"),
+        },
+    )
+    gait = RewardTermCfg(
+        func=spot_mdp.GaitReward,
+        weight=4.0,
+        params={
+            "std": 0.1,
+            "max_err": 0.2,
+            "velocity_threshold": 0.5,
+            "synced_feet_pair_names": (("fl_foot", "hr_foot"), ("fr_foot", "hl_foot")),
+            "asset_cfg": SceneEntityCfg("robot"),
+            "sensor_cfg": SceneEntityCfg("contact_forces"),
+        },
+    )
+    obstacle_contacts = RewardTermCfg(
+        func=mdp.undesired_contacts,
+        weight=-5.0,
+        params={"sensor_cfg": SceneEntityCfg("contact_forces", body_names=["body", ".*leg"]), "threshold": 1.0},
+    )
+    commanded_obstacle_avoidance = RewardTermCfg(
+        func=spot_mdp.commanded_obstacle_avoidance_penalty,
+        weight=-3.0,
+        params={
+            "asset_cfg": SceneEntityCfg("robot"),
+            "sensor_cfg": SceneEntityCfg("height_scanner"),
+            "command_name": "base_velocity",
+            "obstacle_height_threshold": -0.25,
+            "distance_threshold": 1.4,
+            "direction_cosine_threshold": 0.65,
+            "height_scan_offset": 0.5,
+            "min_command_speed": 0.2,
+        },
+    )
+
+
+@configclass
+class SpotPillarsRewardsCfg(SpotObstacleAwareRewardsCfg):
+    """Reward terms tuned for the pillar hallway task."""
+
+    centerline = RewardTermCfg(
+        func=spot_mdp.base_lateral_position_penalty,
+        weight=-2.0,
+        params={"asset_cfg": SceneEntityCfg("robot"), "deadband": 0.12},
+    )
+
+
+@configclass
 class SpotTerminationsCfg:
     """Termination terms for the MDP."""
 
@@ -440,19 +633,23 @@ class SpotFlatEnvCfg(LocomotionVelocityRoughEnvCfg):
             debug_vis=True,
         )
 
-        # no height scan
-        self.scene.height_scanner = None
+        # enable height scan observations from Spot's base body
+        self.scene.height_scanner.prim_path = "{ENV_REGEX_NS}/Robot/body"
+        self.scene.height_scanner.update_period = self.decimation * self.sim.dt
 
 
 @configclass
 class SpotShipDeckEnvCfg(SpotFlatEnvCfg):
     """Configuration for Spot on mixed rough terrain and moving ship decks."""
 
+    rewards: SpotObstacleAwareRewardsCfg = SpotObstacleAwareRewardsCfg()
     events: SpotShipDeckEventCfg = SpotShipDeckEventCfg()
 
     def __post_init__(self):
         super().__post_init__()
 
+        # The replicated mixed terrain can exceed PhysX's default 64 MiB collision stack.
+        self.sim.physx.gpu_collision_stack_size = 2**27
         self.scene.ship_deck = RigidObjectCfg(
             prim_path="{ENV_REGEX_NS}/ShipDeck",
             spawn=sim_utils.CuboidCfg(
@@ -478,6 +675,18 @@ class SpotShipDeckEnvCfg(SpotFlatEnvCfg):
         )
         self.scene.terrain.terrain_generator = SPOT_SHIP_DECK_TERRAINS_CFG.copy()
         self.scene.terrain.max_init_terrain_level = self.scene.terrain.terrain_generator.num_rows - 1
+        self.scene.height_scanner.offset.pos = (0.6, 0.0, 20.0)
+        self.scene.height_scanner.pattern_cfg = patterns.GridPatternCfg(resolution=0.1, size=[2.4, 1.6])
+        for group_name in ("policy", "teacher"):
+            observation_group = getattr(self.observations, group_name, None)
+            height_scan = getattr(observation_group, "height_scan", None)
+            if height_scan is not None:
+                height_scan.func = spot_mdp.ship_deck_height_scan
+                height_scan.params = {
+                    "sensor_cfg": SceneEntityCfg("height_scanner"),
+                    "ship_deck_cfg": SceneEntityCfg("ship_deck"),
+                    "deck_size": (6.0, 6.0, 0.08),
+                }
         self._configure_ship_deck_type_ids()
 
     def _configure_ship_deck_type_ids(self):
@@ -486,6 +695,42 @@ class SpotShipDeckEnvCfg(SpotFlatEnvCfg):
         ship_terrain_type_ids = tuple(range(ship_start, num_cols))
         self.events.reset_ship_deck.params["ship_terrain_type_ids"] = ship_terrain_type_ids
         self.events.animate_ship_deck.params["ship_terrain_type_ids"] = ship_terrain_type_ids
+
+
+@configclass
+class SpotPillarsEnvCfg(SpotFlatEnvCfg):
+    """Configuration for Spot traversing pillar hallway terrain tiles."""
+
+    rewards: SpotPillarsRewardsCfg = SpotPillarsRewardsCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.scene.terrain.terrain_generator = SPOT_PILLARS_TERRAINS_CFG.copy()
+        self.scene.terrain.max_init_terrain_level = self.scene.terrain.terrain_generator.num_rows - 1
+        self.scene.height_scanner.offset.pos = (1.0, 0.0, 20.0)
+        self.scene.height_scanner.pattern_cfg = patterns.GridPatternCfg(resolution=0.1, size=[3.2, 1.8])
+        self.commands.base_velocity.ranges.lin_vel_x = (0.4, 1.2)
+        self.commands.base_velocity.ranges.lin_vel_y = (-0.1, 0.1)
+        self.commands.base_velocity.ranges.ang_vel_z = (-0.25, 0.25)
+        self.events.reset_base.params["pose_range"] = {"x": (-2.6, -2.1), "y": (-0.2, 0.2), "yaw": (-0.2, 0.2)}
+
+
+class SpotPillarsEnvCfg_PLAY(SpotPillarsEnvCfg):
+    def __post_init__(self) -> None:
+        super().__post_init__()
+
+        self.scene.num_envs = 50
+        self.scene.env_spacing = 2.5
+        self.scene.terrain.max_init_terrain_level = None
+
+        if self.scene.terrain.terrain_generator is not None:
+            self.scene.terrain.terrain_generator.num_rows = 10
+            self.scene.terrain.terrain_generator.num_cols = 5
+            self.scene.terrain.terrain_generator.curriculum = True
+
+        self.observations.policy.enable_corruption = False
+        self.events.push_robot = None
 
 
 class SpotShipDeckEnvCfg_PLAY(SpotShipDeckEnvCfg):
@@ -497,8 +742,10 @@ class SpotShipDeckEnvCfg_PLAY(SpotShipDeckEnvCfg):
         self.scene.terrain.max_init_terrain_level = None
 
         if self.scene.terrain.terrain_generator is not None:
-            self.scene.terrain.terrain_generator.num_rows = 5
-            self.scene.terrain.terrain_generator.num_cols = 5
+            self.scene.terrain.terrain_generator.num_rows = 10
+            self.scene.terrain.terrain_generator.num_cols = max(
+                12, len(self.scene.terrain.terrain_generator.sub_terrains)
+            )
             self.scene.terrain.terrain_generator.curriculum = True
             self._configure_ship_deck_type_ids()
 
@@ -519,7 +766,7 @@ class SpotFlatEnvCfg_PLAY(SpotFlatEnvCfg):
 
         # reduce the number of terrains to save memory
         if self.scene.terrain.terrain_generator is not None:
-            self.scene.terrain.terrain_generator.num_rows = 5
+            self.scene.terrain.terrain_generator.num_rows = 10
             self.scene.terrain.terrain_generator.num_cols = 5
             self.scene.terrain.terrain_generator.curriculum = False
 

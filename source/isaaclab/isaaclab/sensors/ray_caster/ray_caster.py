@@ -322,8 +322,14 @@ class RayCaster(SensorBase):
     def _debug_vis_callback(self, event):
         if self._data.ray_hits_w is None:
             return
+        ray_hits_w = self._data.ray_hits_w
+        if self.cfg.debug_vis_height_noise_range is not None:
+            noise_min, noise_max = self.cfg.debug_vis_height_noise_range
+            ray_hits_w = ray_hits_w.clone()
+            height_noise = torch.empty_like(ray_hits_w[..., 2]).uniform_(noise_min, noise_max)
+            ray_hits_w[..., 2] -= height_noise
         # remove possible inf values
-        viz_points = self._data.ray_hits_w.reshape(-1, 3)
+        viz_points = ray_hits_w.reshape(-1, 3)
         viz_points = viz_points[~torch.any(torch.isinf(viz_points), dim=1)]
 
         self.ray_visualizer.visualize(viz_points)

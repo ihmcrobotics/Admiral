@@ -96,3 +96,11 @@ class RayCasterCfg(SensorBaseCfg):
     Note:
         This attribute is only used when debug visualization is enabled.
     """
+
+    debug_vis_height_noise_range: tuple[float, float] | None = None
+    """Optional additive height-observation noise range to display on debug markers.
+
+    The noise is applied only to the marker positions and does not modify the ray-caster data. Since a height
+    observation increases when its corresponding hit point moves downward, sampled observation noise is subtracted
+    from the marker's world-frame z position.
+    """
