@@ -33,6 +33,27 @@ parser.add_argument(
     action="store_true",
     help="Use the pre-trained checkpoint from Nucleus.",
 )
+parser.add_argument(
+    "--height_scan_debug_vis",
+    action="store_true",
+    default=False,
+    help="Enable debug visualization for height scan ray-caster observations, if the task has a height scanner.",
+)
+parser.add_argument(
+    "--observation_mode",
+    type=str,
+    choices=("perfect", "imperfect"),
+    default="perfect",
+    help="Use clean observations or enable the task's configured observation corruption.",
+)
+parser.add_argument(
+    "--height_scan_noisy_debug_vis",
+    action="store_true",
+    default=False,
+    help=(
+        "Deprecated shorthand for --observation_mode imperfect --height_scan_debug_vis."
+    ),
+)
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
 # append RSL-RL cli arguments
 cli_args.add_rsl_rl_args(parser)
@@ -104,6 +125,35 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     # override configurations with non-hydra CLI arguments
     agent_cfg: RslRlBaseRunnerCfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
+    if isinstance(env_cfg, ManagerBasedRLEnvCfg):
+        height_scanner_cfg = getattr(env_cfg.scene, "height_scanner", None)
+        if (args_cli.height_scan_debug_vis or args_cli.height_scan_noisy_debug_vis) and height_scanner_cfg is not None:
+            height_scanner_cfg.debug_vis = True
+        observation_mode = "imperfect" if args_cli.height_scan_noisy_debug_vis else args_cli.observation_mode
+        observation_cfgs = [
+            cfg
+            for group_name in ("policy", "student")
+            if (cfg := getattr(env_cfg.observations, group_name, None)) is not None
+        ]
+        if not observation_cfgs:
+            raise ValueError("No policy observation group is available for observation mode selection.")
+        for observation_cfg in observation_cfgs:
+            observation_cfg.enable_corruption = observation_mode == "imperfect"
+        if args_cli.height_scan_noisy_debug_vis:
+            height_scan_cfg = next(
+                (
+                    height_scan
+                    for observation_cfg in reversed(observation_cfgs)
+                    if (height_scan := getattr(observation_cfg, "height_scan", None)) is not None
+                ),
+                None,
+            )
+            noise_cfg = getattr(height_scan_cfg, "noise", None)
+            if height_scanner_cfg is None or noise_cfg is None:
+                raise ValueError("No height-scan noise configuration is available for this task.")
+            if noise_cfg.operation != "add" or not hasattr(noise_cfg, "n_min") or not hasattr(noise_cfg, "n_max"):
+                raise ValueError("Noisy height-scan visualization currently requires additive uniform noise.")
+            height_scanner_cfg.debug_vis_height_noise_range = (float(noise_cfg.n_min), float(noise_cfg.n_max))
 
     # handle deprecated configurations
     agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_version)

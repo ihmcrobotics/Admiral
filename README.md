@@ -38,6 +38,12 @@ Isaac Lab offers a comprehensive set of tools and environments designed to facil
 
 ## Getting Started
 
+### Admiral Workflows
+
+- [Spot ship-deck teacher and student training](source/isaaclab_tasks/isaaclab_tasks/manager_based/locomotion/velocity/config/spot/README.md)
+- [Curated Spot ship-deck policies](pretrained_policies/spot_ship_deck/README.md)
+- [Unitree Go2 teacher and student training](source/isaaclab_tasks/isaaclab_tasks/manager_based/locomotion/velocity/config/go2/README.md)
+
 ### Documentation
 
 Our [documentation page](https://isaac-sim.github.io/IsaacLab) provides everything you need to get started, including

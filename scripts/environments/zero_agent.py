@@ -18,6 +18,12 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
+parser.add_argument(
+    "--height_scan_debug_vis",
+    action="store_true",
+    default=False,
+    help="Enable debug visualization for height scan ray-caster observations, if the task has a height scanner.",
+)
 # append AppLauncher cli args
 AppLauncher.add_app_launcher_args(parser)
 # parse the arguments
@@ -44,6 +50,8 @@ def main():
     env_cfg = parse_env_cfg(
         args_cli.task, device=args_cli.device, num_envs=args_cli.num_envs, use_fabric=not args_cli.disable_fabric
     )
+    if args_cli.height_scan_debug_vis and getattr(env_cfg.scene, "height_scanner", None) is not None:
+        env_cfg.scene.height_scanner.debug_vis = True
     # create environment
     env = gym.make(args_cli.task, cfg=env_cfg)
 
