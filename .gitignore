@@ -75,4 +75,4 @@ tests/
 **/gelsight_r15_data/*
 
 # force the ADMIRAL assets (including *.usd) to be seen
-#!/source/admiral_assets/**
+!/admiral_assets/**
