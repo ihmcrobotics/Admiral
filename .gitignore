@@ -76,3 +76,5 @@ tests/
 
 # force the ADMIRAL assets (including *.usd) to be seen
 !/admiral_assets/**
+# but re-ignore any pycache
+admiral_assets/scripts/**/__pycache__/
