@@ -1,5 +1,5 @@
 # Everything past this stage is to install
-# ROS2 Humble
+# ROS2 Jazzy
 
 # What is the docker name suffix for the base image to load? (defaults to empty string)
 ARG DOCKER_NAME_SUFFIX=""
@@ -9,35 +9,33 @@ FROM isaac-lab-base${DOCKER_NAME_SUFFIX} AS ros2
 # Which ROS2 apt package to install
 ARG ROS2_APT_PACKAGE
 
-# ROS2 Humble Apt installations
+# ROS2 Jazzy Apt installations. Codename resolved from the base image's actual
+# /etc/os-release (isaac-sim 5.1.0+ is Ubuntu 24.04/noble) instead of hardcoded, since
+# jammy/humble silently breaks here: noble's libpython3/libtinyxml2/libyaml-cpp ABIs
+# don't satisfy jammy-built humble packages.
 RUN --mount=type=cache,target=/var/cache/apt \
     apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    # Install ROS2 Humble \
+    # Install ROS2 Jazzy \
     software-properties-common && \
     add-apt-repository universe && \
     curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o /usr/share/keyrings/ros-archive-keyring.gpg && \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo jammy) main" | tee /etc/apt/sources.list.d/ros2.list > /dev/null && \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(. /etc/os-release && echo $VERSION_CODENAME) main" | tee /etc/apt/sources.list.d/ros2.list > /dev/null && \
     apt-get update && apt-get install -y --no-install-recommends \
-    ros-humble-${ROS2_APT_PACKAGE} \
-    ros-humble-vision-msgs \
+    ros-jazzy-${ROS2_APT_PACKAGE} \
+    ros-jazzy-vision-msgs \
     # Install both FastRTPS and CycloneDDS
-    ros-humble-rmw-cyclonedds-cpp \
-    ros-humble-rmw-fastrtps-cpp \
-    # This includes various dev tools including colcon
+    ros-jazzy-rmw-cyclonedds-cpp \
+    ros-jazzy-rmw-fastrtps-cpp \
     ros-dev-tools && \
-    # Install rosdeps for extensions that declare a ros_ws in
-    # their extension.toml
     ${ISAACLAB_PATH}/isaaclab.sh -p ${ISAACLAB_PATH}/tools/install_deps.py rosdep ${ISAACLAB_PATH}/source && \
     apt -y autoremove && apt clean autoclean && \
     rm -rf /var/lib/apt/lists/* && \
     # Add sourcing of setup.bash to .bashrc
-    echo "source /opt/ros/humble/setup.bash" >> ${HOME}/.bashrc
+    echo "source /opt/ros/jazzy/setup.bash" >> ${HOME}/.bashrc
 
-# ROS_DISTRO=jazzy and the LD_LIBRARY_PATH used ONLY FOR Isaac Sim's ros2 bridge to comm outside of the running sim
-# the ros-humble packages above CANNOT be changed to jazzy because the base image is built on 2204
-RUN echo "export ROS_DISTRO=jazzy" >> ${HOME}/.bashrc && \
-    echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/isaac-sim/exts/isaacsim.ros2.bridge/jazzy/lib:${ISAACLAB_PATH}/_isaac_sim/exts/omni.isaac.ml_archive/pip_prebundle/nvidia/cusparselt/lib' >> ${HOME}/.bashrc
+# LD_LIBRARY_PATH points at Isaac Sim's own bundled ROS2 bridge build
+RUN echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/isaac-sim/exts/isaacsim.ros2.bridge/jazzy/lib:${ISAACLAB_PATH}/_isaac_sim/exts/omni.isaac.ml_archive/pip_prebundle/nvidia/cusparselt/lib' >> ${HOME}/.bashrc
 
 # Copy the RMW specifications for ROS2
 # https://docs.isaacsim.omniverse.nvidia.com/latest/installation/install_ros.html
