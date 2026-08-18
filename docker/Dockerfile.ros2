@@ -34,6 +34,11 @@ RUN --mount=type=cache,target=/var/cache/apt \
     # Add sourcing of setup.bash to .bashrc
     echo "source /opt/ros/humble/setup.bash" >> ${HOME}/.bashrc
 
+# ROS_DISTRO=jazzy and the LD_LIBRARY_PATH used ONLY FOR Isaac Sim's ros2 bridge to comm outside of the running sim
+# the ros-humble packages above CANNOT be changed to jazzy because the base image is built on 2204
+RUN echo "export ROS_DISTRO=jazzy" >> ${HOME}/.bashrc && \
+    echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/isaac-sim/exts/isaacsim.ros2.bridge/jazzy/lib:${ISAACLAB_PATH}/_isaac_sim/exts/omni.isaac.ml_archive/pip_prebundle/nvidia/cusparselt/lib' >> ${HOME}/.bashrc
+
 # Copy the RMW specifications for ROS2
 # https://docs.isaacsim.omniverse.nvidia.com/latest/installation/install_ros.html
 COPY docker/.ros/ ${DOCKER_USER_HOME}/.ros/
