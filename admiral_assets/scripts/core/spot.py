@@ -215,18 +215,54 @@ class SpotArmPolicy(SpotFlatTerrainPolicy):
 
 """ ROBOT CONSTS """
 USE_LOCOMOTION_POLICY = True
+DEFAULT_POLICY_NAME = "ihmc"
+
+# policy name -> (policy_file_path, policy_env_path)
+POLICY_PATHS = {
+    "ihmc": (
+        "/workspace/isaaclab/admiral_assets/policies/spot/ship_deck/policy.pt",
+        "/workspace/isaaclab/admiral_assets/policies/spot/ship_deck/env.yaml",
+    ),
+    "default": (
+        "/workspace/isaaclab/admiral_assets/policies/spot/default/spot_policy.pt",
+        "/workspace/isaaclab/admiral_assets/policies/spot/default/spot_env.yaml",
+    ),
+    "arm": (
+        "/workspace/isaaclab/admiral_assets/policies/spot_with_arm/mschweig/spot_arm_policy.pt",
+        "/workspace/isaaclab/admiral_assets/policies/spot_with_arm/mschweig/env.yaml",
+    ),
+}
+
 CLOUD_ROOT = "http://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/5.1"
 
-# ROBOT SELECTION - uncomment which one to run with
-# default model. run with default trained policy or IHMC's ship deck policy
+# armless model
 SPOT_URL = f"{CLOUD_ROOT}/Isaac/Robots/BostonDynamics/spot/spot.usd"
-# experimenting with isaac-included armed robot
-# SPOT_URL = f"{CLOUD_ROOT}/Isaac/Robots/BostonDynamics/spot/spot_with_arm.usd"
-# or the model that came with the mschweig policy from github but materials are outdated
-# SPOT_URL = f"/workspace/isaaclab/admiral_assets/robots/spot/spot_arm.usd"
+# generic isaac-included armed model, used for "arm" outside of the mschweig policy
+SPOT_WITH_ARM_URL = f"{CLOUD_ROOT}/Isaac/Robots/BostonDynamics/spot/spot_with_arm.usd"
+# mschweig's armed model (materials outdated), matched to its policy's joint layout
+SPOT_ARM_URL = "/workspace/isaaclab/admiral_assets/robots/spot/spot_arm.usd"
+
+# policy name -> the model it was trained against (joint layout must match)
+POLICY_MODEL = {
+    "ihmc": "legs",
+    "default": "legs",
+    "arm": "arm",
+}
+
+
+def _model_usd_path(model, policy, use_locomotion_policy):
+    if model == "legs":
+        return SPOT_URL
+    # the mschweig model is only a valid pose when its own policy is actively driving it
+    if policy == "arm" and use_locomotion_policy:
+        return SPOT_ARM_URL
+    return SPOT_WITH_ARM_URL
+
 
 """ NUMERIC CONSTS """
 PHYSICS_DT = 1.0 / 500.0
+MAX_SETTLE_STEPS = 2500  # ~5s at PHYSICS_DT, cap for floating mode's post-spawn settle
+SETTLE_VELOCITY_THRESHOLD = 0.01  # m/s and rad/s, "at rest" for the settle above
 SPOT_X = -0.95
 
 
@@ -244,12 +280,28 @@ class Spot:
         prim_path="/World/Spot",
         position=None,
         yaw=0.0,
-        usd_path=SPOT_URL,
+        usd_path=None,
+        model=None,
         use_locomotion_policy=USE_LOCOMOTION_POLICY,
+        policy=DEFAULT_POLICY_NAME,
     ):
+        # model defaults to whatever the chosen policy expects, but can be picked independently.
+        if model is None:
+            model = POLICY_MODEL[policy]
+        if usd_path is None:
+            usd_path = _model_usd_path(model, policy, use_locomotion_policy)
+
+        if use_locomotion_policy and model != POLICY_MODEL[policy]:
+            raise ValueError(
+                f"policy '{policy}' was trained against the '{POLICY_MODEL[policy]}' model, "
+                f"not '{model}'. Pick a matching policy/model pair, or pass "
+                f"use_locomotion_policy=False (--floating) to run them mismatched."
+            )
+
         self.prim_path = prim_path
         self.usd_path = usd_path
         self.use_locomotion_policy = use_locomotion_policy
+        self.policy_name = policy
         self.has_arm = "_arm.usd" in usd_path
 
         # current pose will put it in front of a table, if added to world
@@ -269,19 +321,9 @@ class Spot:
         simulation_app.update()
 
     def initialize(self, world):
-        """ CHOOSE POLICY BASED ON ROBOT URL """
+        """ CHOOSE POLICY BASED ON POLICY NAME """
         if self.use_locomotion_policy:
-            # default policies
-            if "default" in self.usd_path:
-                policy_file_path = "/workspace/isaaclab/admiral_assets/policies/spot/default/spot_policy.pt"
-                policy_env_path = "/workspace/isaaclab/admiral_assets/policies/spot/default/spot_env.yaml"
-            else:
-                policy_file_path = "/workspace/isaaclab/admiral_assets/policies/spot/ship_deck/policy.pt"
-                policy_env_path = "/workspace/isaaclab/admiral_assets/policies/spot/ship_deck/env.yaml"
-
-            if self.has_arm:
-                policy_file_path = "/workspace/isaaclab/admiral_assets/policies/spot_with_arm/mschweig/spot_arm_policy.pt"
-                policy_env_path = "/workspace/isaaclab/admiral_assets/policies/spot_with_arm/mschweig/env.yaml"
+            policy_file_path, policy_env_path = POLICY_PATHS[self.policy_name]
 
             self.policy = SpotArmPolicy(
                 prim_path=self.prim_path,
@@ -311,9 +353,21 @@ class Spot:
             self.articulation = SingleArticulation(prim_path=self.prim_path)
             self.articulation.initialize()
 
+        # on the arm models, the articulation's root link is arm0_link_sh1 (the
+        # shoulder), not the body -- get_world_pose()/set_world_pose() only ever see
+        # that root, so anything meant to track or hold "the robot's pose" (TF, the
+        # floating-mode pin below) needs to look up the actual body link explicitly.
+        view = self.articulation._articulation_view
+        body_link_name = "base" if "base" in view.body_names else "body"
+        body_idx = view.get_link_index(body_link_name)
+
+        def get_body_pose():
+            x, y, z, qx, qy, qz, qw = view._physics_view.get_link_transforms()[0, body_idx]
+            return np.array([x, y, z]), np.array([qw, qx, qy, qz])
+
         """ SEND TF BACK TO ROS2 """
         def publish_base_tf_step(step_size):
-            pos, ori = self.articulation.get_world_pose()
+            pos, ori = get_body_pose()
             og.Controller.attribute("/ROS2_ActionGraph/PublishBaseTF.inputs:translation").set(pos)
             og.Controller.attribute("/ROS2_ActionGraph/PublishBaseTF.inputs:rotation").set(
                 [ori[1], ori[2], ori[3], ori[0]]
@@ -339,6 +393,33 @@ class Spot:
         self.articulation.set_joint_velocities(np.zeros_like(target_positions))
         self.articulation.set_linear_velocity(np.zeros(3))
         self.articulation.set_angular_velocity(np.zeros(3))
+
+        if not self.use_locomotion_policy:
+            # let it settle under gravity, then lock the settled BODY pose (via
+            # get_body_pose() above) against future disturbance -- pinning the
+            # articulation's root directly (an earlier version of this fix) instead
+            # anchors the shoulder in place on arm models and lets the body swing
+            # around *it*, which looked like the robot flipping when the arm moved.
+            for _ in range(MAX_SETTLE_STEPS):
+                world.step(render=False)
+                lin_speed = np.linalg.norm(self.articulation.get_linear_velocity())
+                ang_speed = np.linalg.norm(self.articulation.get_angular_velocity())
+                if lin_speed < SETTLE_VELOCITY_THRESHOLD and ang_speed < SETTLE_VELOCITY_THRESHOLD:
+                    break
+            body_desired_pos, body_desired_ori = get_body_pose()
+
+            def pin_body_step(step_size):
+                body_pos, body_ori = get_body_pose()
+                root_pos, root_ori = self.articulation.get_world_pose()
+                root_rel_pos, root_rel_ori = transforms.world_to_relative(body_pos, body_ori, root_pos, root_ori)
+                new_root_pos, new_root_ori = transforms.relative_to_world(
+                    body_desired_pos, body_desired_ori, root_rel_pos, root_rel_ori
+                )
+                self.articulation.set_world_pose(position=new_root_pos, orientation=new_root_ori)
+                self.articulation.set_linear_velocity(np.zeros(3))
+                self.articulation.set_angular_velocity(np.zeros(3))
+
+            world.add_physics_callback("spot_floating_pin", callback_fn=pin_body_step)
 
         """ SET UP CAMERAS """
         for cam_name, cam_cfg in cameras.CAMERAS.items():

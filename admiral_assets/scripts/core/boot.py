@@ -6,6 +6,12 @@ imports omni.graph.core / omni.timeline / omni.replicator.core (e.g.
 plugins/ros2.py) can safely do so at module level after this has run.
 """
 
+import sys
+
+# .bashrc's system ROS setup.bash puts the python3.12 rclpy on sys.path and clobbers
+# Isaac Sim's python3.11 internal rclpy fallback. Drop it so that fallback loads clean.
+sys.path = [p for p in sys.path if not p.startswith("/opt/ros/")]
+
 from isaacsim import SimulationApp
 
 config = {
