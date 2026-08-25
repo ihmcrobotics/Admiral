@@ -20,6 +20,15 @@ LEG_JOINT_NAMES = [
     "fl_kn", "fr_kn", "hl_kn", "hr_kn",
 ]
 
+# order matches ARM_EFFORT_LIMITS below
+ARM_JOINT_NAMES = [
+    "arm0_sh0", "arm0_sh1", "arm0_el0", "arm0_el1", "arm0_wr0", "arm0_wr1", "arm0_f1x",
+]
+
+# admiral_assets/policies/spot_with_arm/mschweig/env.yaml actuators block, effort_limit
+# per joint (stiffness/damping are 60.0/1.5 for every arm actuator, same as legs).
+ARM_EFFORT_LIMITS = [90.3, 181.8, 90.9, 30.3, 30.3, 30.3, 15.32]
+
 
 # dict of joint names and init pos. keys should be in joint order according to policy
 # USE FOR IHMC AND DEFAULT SPOT
@@ -155,7 +164,6 @@ class SpotArmPolicy(SpotFlatTerrainPolicy):
         # spot_env.yaml actuators: spot_hip (.*_h[xy]) stiffness=60.0,
         #   damping=1.5, effort_limit=45.0; spot_knee (.*_kn) same
         #   stiffness/damping, effort_limit=115.0. Both use velocity_limit 100.0.
-        # FIXME: should see if the arm policy includes gains, etc
         leg_idx = [self.robot.get_dof_index(name) for name in LEG_JOINT_NAMES]
         self.robot._articulation_view.set_gains(
             kps=np.full(len(leg_idx), 60.0),
@@ -172,6 +180,22 @@ class SpotArmPolicy(SpotFlatTerrainPolicy):
             np.full(len(leg_idx), 100.0),
             joint_indices=leg_idx,
         )
+
+        if ARM_JOINT_NAMES[0] in self.joints:
+            arm_idx = [self.robot.get_dof_index(name) for name in ARM_JOINT_NAMES]
+            self.robot._articulation_view.set_gains(
+                kps=np.full(len(arm_idx), 60.0),
+                kds=np.full(len(arm_idx), 1.5),
+                joint_indices=arm_idx,
+            )
+            self.robot._articulation_view.set_max_efforts(
+                np.array(ARM_EFFORT_LIMITS),
+                joint_indices=arm_idx,
+            )
+            self.robot._articulation_view.set_max_joint_velocities(
+                np.full(len(arm_idx), 100.0),
+                joint_indices=arm_idx,
+            )
 
     def _compute_observation(self, command):
         lin_vel_I = self.robot.get_linear_velocity()

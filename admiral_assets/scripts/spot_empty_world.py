@@ -32,7 +32,10 @@ def parse_args():
              "Defaults to whichever model --policy was trained against; only needed to "
              "override, e.g. running the arm model with --floating regardless of --policy.",
     )
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.model == "arm" and args.policy == "arm":
+        parser.error("arm policy not yet implemented")
+    return args
 
 
 def main():

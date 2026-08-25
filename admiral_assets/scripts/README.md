@@ -20,14 +20,15 @@ Isaac Sim standalone scripts for running Spot, bridged to ROS2.
 
 ## Setting Up a Sim
 
-Make changes in `core/spot.py` to change which spot model, and which policy is used
+Scenario scripts accept CLI args (see below) to pick the Spot model and policy — no source edits needed for the common cases.
 
-- **`SPOT_URL`** — which Spot USD model to load. Uncomment one of the three in the "ROBOT SELECTION" block.
-    - `spot.usd` - legs only, included in Isaac Sim (default)
-    - `spot_with_arm.usd` - Isaac's included armed robot
-    - `/workspace/isaaclab/admiral_assets/robots/spot/spot_arm.usd` - the mschweig arm model but the materials are outdated so the robot appears white. Can be experimented with the armed policy. Also the DEFAULT_JOINTS (also in `spot.py`) needs to be uncommented.
-- **`USE_LOCOMOTION_POLICY`** — default `True`. `True` drives Spot with the RL locomotion policy; `False` uses a fake base command and floats to goals.
-- **Policy files** — not a separate setting. `Spot.initialize()` picks `policy_file_path`/`policy_env_path` automatically from `SPOT_URL` / whether it has an arm (legs-only → spot/ship_deck policy, arm → spot_with_arm/mschweig policy). Paths are hardcoded under `/workspace/isaaclab/admiral_assets/policies/`.
+| Arg | Type | Default | Description |
+|---|---|---|---|
+| `--policy` | `ihmc` \| `default` \| `arm` | `ihmc` | Which locomotion policy/env files to load. `ihmc` — IHMC's ship deck policy; `default` — the default trained Spot policy (both trained on the `legs` model); `arm` — the mschweig arm policy (trained on the `arm` model). Ignored entirely when `--floating` is set, since no policy gets loaded. |
+| `--model` | `legs` \| `arm` | derived from `--policy` | Which Spot USD model to load. Defaults to whichever model `--policy` was trained against, so you normally don't need to pass it. `arm` isn't a single fixed USD path — it only loads `admiral_assets/robots/spot/spot_arm.usd` (the mschweig model) when `--policy arm` is actually driving the robot (i.e. `--floating` is *not* set); every other case (any other policy, or `--floating` at all, even with `--policy arm`) loads Isaac Sim's included `spot_with_arm.usd` instead, since the mschweig model's pose is only valid under its own policy's active control — held statically (floating, or under a mismatched policy) it collapses into an invalid pose. Model/policy mismatches (e.g. `--model legs --policy arm`) are only rejected when the locomotion policy is actually active — under `--floating` any combo is allowed. |
+| `--floating` | flag | `False` | Disables the RL locomotion policy; Spot becomes a floating articulation driven by a fake base command instead of walking. With no policy to hold balance, the base is pinned in place every physics step after an initial settle — otherwise arm motion (e.g. from live joint commands) has nothing to react against and can flip the robot. |
+
+The name→path mappings live in `core/spot.py` as `_model_usd_path()`, `POLICY_PATHS`, and `POLICY_MODEL` (which model each policy expects) if you need to add a new pairing. Passing `usd_path=` directly to `Spot(...)` still overrides the model lookup entirely, for one-off experiments.
 
 ## Running a scenario
 
@@ -36,12 +37,26 @@ Scenario scripts (this directory) — combine `core` + `plugins` into a sim worl
 - `spot_wrench_world.py` Spot + table + wrench, with the grasp plugin wired up
 
 ```
-python3 path/to/scenario.py
+python3 path/to/scenario.py [--policy {ihmc,default,arm}] [--model {legs,arm}] [--floating]
 ```
+NOTE: `--model arm --policy arm` is not yet implemented and cannot be run
 
 e.g.
 
 ```
+# legs-only Spot, walking via IHMC's ship deck policy (all defaults)
 python3 admiral_assets/scripts/spot_empty_world.py
-python3 admiral_assets/scripts/spot_wrench_world.py
+
+# legs-only Spot, walking via the default trained policy
+python3 admiral_assets/scripts/spot_empty_world.py --policy default
+
+# arm-equipped Spot + wrench/table, walking + grasping via the mschweig policy
+python3 admiral_assets/scripts/spot_wrench_world.py --policy arm
+
+# legs-only Spot, floating (no locomotion policy, driven by cmd_vel)
+python3 admiral_assets/scripts/spot_empty_world.py --floating
+
+# arm-equipped Spot, floating -- always loads Isaac Sim's generic spot_with_arm.usd,
+# even with --policy arm, since the mschweig model needs its own policy actively driving it
+python3 admiral_assets/scripts/spot_empty_world.py --floating --model arm
 ```
