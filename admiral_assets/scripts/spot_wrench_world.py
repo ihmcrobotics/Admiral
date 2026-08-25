@@ -36,7 +36,7 @@ def parse_args():
              "Ignored when --floating is set.",
     )
     parser.add_argument(
-        "--model", type=str, default=None, choices=["legs", "arm"],
+        "--model", type=str, default="legs", choices=["legs", "arm"],
         help="Which Spot USD model to load: legs (armless) or arm (mschweig spot_arm.usd). "
              "Defaults to whichever model --policy was trained against; only needed to "
              "override, e.g. running the arm model with --floating regardless of --policy.",
