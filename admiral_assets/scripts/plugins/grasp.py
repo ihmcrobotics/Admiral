@@ -39,6 +39,18 @@ class GraspController:
         self._rel_ori = None
         self._release_counter = 0
 
+    def reset(self):
+        """Force-release without waiting out the debounce. For when the object is
+        teleported out from under the gripper (e.g. respawned) and the stored
+        relative transform is no longer meaningful."""
+        if self.grasped:
+            self.obj_kinematic_attr.Set(False)
+            print("[GRASP] force-released (reset)")
+        self.grasped = False
+        self._rel_pos = None
+        self._rel_ori = None
+        self._release_counter = 0
+
     def update(self):
         gripper_pos = self.get_gripper_position()
         fingertip_pos, fingertip_ori = self.fingertip_prim.get_world_pose()

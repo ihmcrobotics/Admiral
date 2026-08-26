@@ -32,6 +32,11 @@ def parse_args():
              "Defaults to whichever model --policy was trained against; only needed to "
              "override, e.g. running the arm model with --floating regardless of --policy.",
     )
+    parser.add_argument(
+        "--headless", action="store_true", default=False,
+        help="Run with no Isaac Sim GUI window. Read by core/boot.py at import time. "
+             "Rendering still runs so the ROS2 camera topics keep publishing.",
+    )
     args = parser.parse_args()
     if args.model == "arm" and args.policy == "arm":
         parser.error("arm policy not yet implemented")

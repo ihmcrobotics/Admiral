@@ -14,8 +14,13 @@ sys.path = [p for p in sys.path if not p.startswith("/opt/ros/")]
 
 from isaacsim import SimulationApp
 
+# SimulationApp has to be built before argparse ever runs, so peek at argv directly.
+# The calling script still declares --headless so it shows up in --help and doesn't
+# trip "unrecognized argument".
+HEADLESS = "--headless" in sys.argv
+
 config = {
-    "headless": False,
+    "headless": HEADLESS,
     "width": 1280,
     "height": 720,
 }

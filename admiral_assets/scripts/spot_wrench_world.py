@@ -13,7 +13,7 @@ import numpy as np
 from pxr import UsdPhysics
 import omni.timeline
 
-from isaacsim.core.prims import SingleXFormPrim
+from isaacsim.core.prims import SingleRigidPrim, SingleXFormPrim
 
 from core.spot import PHYSICS_DT, Spot
 from core.world import create_world
@@ -22,6 +22,21 @@ from plugins.grasp import GraspController
 TABLE_PATH = "/workspace/isaaclab/admiral_assets/objects/table_prim.usd"
 TABLE_SCALE = 0.65
 WRENCH_PATH = "/workspace/isaaclab/admiral_assets/objects/wrench.usd"
+
+# measured from the bbox of table_prim.usd's /TableRoot (z: 0 -> 1.0252), so the
+# table surface tracks TABLE_SCALE instead of being a hardcoded guess.
+TABLE_HEIGHT_UNSCALED = 1.0252
+TABLE_TOP_Z = TABLE_HEIGHT_UNSCALED * TABLE_SCALE
+
+# lying on its side the wrench's vertical half-extent is its local y half-extent
+# (~0.0104 from the wrench.usd bbox); the extra 5mm keeps it from spawning
+# interpenetrating the table, which PhysX resolves by launching it.
+WRENCH_HALF_THICKNESS = 0.0104
+WRENCH_SPAWN_POS = np.array([-0.05, -0.05, TABLE_TOP_Z + WRENCH_HALF_THICKNESS + 0.005])
+
+# below this the wrench is off the table (table top 0.666, floor 0) -- respawn it
+WRENCH_FALL_Z = 0.4
+WRENCH_RESPAWN_COOLDOWN_FRAMES = 60
 
 
 def parse_args():
@@ -40,6 +55,11 @@ def parse_args():
         help="Which Spot USD model to load: legs (armless) or arm (mschweig spot_arm.usd). "
              "Defaults to whichever model --policy was trained against; only needed to "
              "override, e.g. running the arm model with --floating regardless of --policy.",
+    )
+    parser.add_argument(
+        "--headless", action="store_true", default=False,
+        help="Run with no Isaac Sim GUI window. Read by core/boot.py at import time. "
+             "Rendering still runs so the ROS2 camera topics keep publishing.",
     )
     args = parser.parse_args()
     if args.model == "arm" and args.policy == "arm":
@@ -74,6 +94,15 @@ def main():
         scale=np.full(3, TABLE_SCALE)
     )
 
+    # the asset ships /TableRoot/table as a *dynamic* rigid body, so Spot bumping it
+    # (or the wrench landing on it) shoves the table around. Pin it -- still collides,
+    # just immovable.
+    table_body_prim = stage.GetPrimAtPath("/World/Table/table")
+    if table_body_prim.IsValid() and table_body_prim.HasAPI(UsdPhysics.RigidBodyAPI):
+        UsdPhysics.RigidBodyAPI(table_body_prim).CreateKinematicEnabledAttr(True, True)
+    else:
+        print("[WARN] /World/Table/table has no RigidBodyAPI -- table left as-is.")
+
     wrench_usd_prim = stage.DefinePrim("/World/Wrench", "Xform")
     wrench_usd_prim.GetReferences().AddReference(WRENCH_PATH, "/WrenchRoot")
 
@@ -87,7 +116,7 @@ def main():
 
     wrench_prim = SingleXFormPrim(
         prim_path="/World/Wrench",
-        position=np.array([-0.05, -0.05, 0.9]),
+        position=WRENCH_SPAWN_POS,
         orientation=wrench_orientation,
     )
 
@@ -101,6 +130,12 @@ def main():
             f"real path/name in the Stage outliner.")
     wrench_rigid_body = UsdPhysics.RigidBodyAPI(wrench_mesh_prim)
     wrench_kinematic_attr = wrench_rigid_body.CreateKinematicEnabledAttr(False, True)
+
+    # PhysX reads and writes the simulated pose on the prim that carries RigidBodyAPI
+    # (wrench_mesh), not the /World/Wrench parent -- the parent keeps its authored pose
+    # no matter where the wrench actually ends up. So do pose reads/writes and velocity
+    # zeroing through the body itself.
+    wrench_body = SingleRigidPrim(prim_path="/World/Wrench/wrench/wrench_mesh")
 
     grasp = None
     if spot.has_arm:
@@ -123,9 +158,33 @@ def main():
             obj_kinematic_attr=wrench_kinematic_attr,
         )
 
+    def respawn_wrench():
+        """Put the wrench back on the table, at rest.
+
+        Goes kinematic for the teleport so PhysX doesn't fight the pose write, then
+        back to dynamic with velocities cleared -- otherwise it keeps whatever
+        velocity it had when it rolled off and immediately leaves again.
+        """
+        if grasp:
+            grasp.reset()
+
+        wrench_kinematic_attr.Set(True)
+        wrench_body.set_world_pose(position=WRENCH_SPAWN_POS, orientation=wrench_orientation)
+        wrench_kinematic_attr.Set(False)
+
+        try:
+            wrench_body.set_linear_velocity(np.zeros(3))
+            wrench_body.set_angular_velocity(np.zeros(3))
+        except Exception as exc:  # physics view not ready yet on the first frames
+            print(f"[WARN] could not zero wrench velocity: {exc}")
+
+        print(f"[WRENCH] respawned at {WRENCH_SPAWN_POS}")
+
     # explicitly force omniverse timeline to start ticking forward
     print("[INFO] Spot simulation is ready. Starting clock..")
     omni.timeline.get_timeline_interface().play()
+
+    respawn_cooldown = 0
 
     while simulation_app.is_running():
 
@@ -134,6 +193,16 @@ def main():
 
         if grasp:
             grasp.update()
+
+        # catch the wrench rolling off the table. skipped while it's held, since the
+        # arm legitimately carries it below the table top.
+        if respawn_cooldown > 0:
+            respawn_cooldown -= 1
+        elif not (grasp and grasp.grasped):
+            wrench_pos, _ = wrench_body.get_world_pose()
+            if wrench_pos[2] < WRENCH_FALL_Z:
+                respawn_wrench()
+                respawn_cooldown = WRENCH_RESPAWN_COOLDOWN_FRAMES
 
         try:
             world.step(render=True)
